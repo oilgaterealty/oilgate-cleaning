@@ -1,0 +1,5 @@
+# Existing installed minimal ASGI runtime; versions pinned, no optional extras.
+# Validate package hashes/security and update this lock before release enrollment.
+uvicorn==0.50.0
+click==8.4.2
+h11==0.16.0

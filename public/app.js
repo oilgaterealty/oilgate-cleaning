@@ -1,0 +1,9 @@
+'use strict';
+const form=document.querySelector('#inquiry-form');
+const review=document.querySelector('#inquiry-review');
+const labels={name:'Name',email:'Email',service:'Space',size:'Approximate size',location:'City or ZIP',timeframe:'Preferred timeframe',notes:'Notes'};
+let summaryText='';
+document.querySelectorAll('[data-service]').forEach(link=>link.addEventListener('click',()=>{form.elements.service.value=link.dataset.service;}));
+form.addEventListener('submit',event=>{event.preventDefault();if(!form.reportValidity())return;const data=new FormData(form),summary=document.querySelector('#summary');summary.replaceChildren();summaryText='Oilgate Cleaning \u2014 PREVIEW ONLY. Nothing sent.\n';for(const [key,label] of Object.entries(labels)){const value=String(data.get(key)||'').trim();if(!value)continue;const dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=label;dd.textContent=value;summary.append(dt,dd);summaryText+=label+': '+value+'\n';}form.hidden=true;review.hidden=false;document.querySelector('#review-title').tabIndex=-1;document.querySelector('#review-title').focus();});
+document.querySelector('#edit').addEventListener('click',()=>{review.hidden=true;form.hidden=false;document.querySelector('#copy-status').textContent='';form.elements.name.focus();});
+document.querySelector('#copy').addEventListener('click',async()=>{const status=document.querySelector('#copy-status');try{if(!navigator.clipboard)throw new Error('Clipboard unavailable');await navigator.clipboard.writeText(summaryText);status.textContent='Summary copied. Nothing has been sent.';}catch{status.textContent='Clipboard is unavailable here. Select and copy the summary above.';const selection=window.getSelection();const range=document.createRange();range.selectNodeContents(document.querySelector('#summary'));selection.removeAllRanges();selection.addRange(range);}});

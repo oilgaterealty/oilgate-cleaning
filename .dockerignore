@@ -1,0 +1,14 @@
+*
+!requirements.lock
+!backend/
+!backend/**
+!public/
+!public/**
+!staff/
+!staff/**
+!management/
+!management/**
+**/__pycache__/
+**/*.pyc
+.env
+.state/

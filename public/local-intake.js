@@ -1,0 +1,17 @@
+'use strict';
+// This enhancement runs only with the exact same-origin local service contract.
+// Static file previews retain their original no-submission behavior.
+(async()=>{if(location.protocol==='file:')return;let runtime;try{const response=await fetch('/api/runtime',{cache:'no-store'});if(!response.ok)return;runtime=await response.json();}catch{return;}if(!['local','shared-contract'].includes(runtime.mode)||!['sqlite-local','shared-contract'].includes(runtime.intake))return;const shared=runtime.intake==='shared-contract';
+document.querySelector('.preview').textContent=shared?'SHARED CONTRACT / Inquiries save to the configured repository. No email or booking.':'LOCAL SERVICE / Inquiries save on this machine only. No email or booking.';
+document.querySelector('.notice p').textContent=(shared?'Shared intake uses the configured Cleaning contract.':'Local intake is connected to SQLite on this machine.')+' Use sample details only. Nothing is emailed or booked. Service area, availability, scope and pricing remain unconfirmed.';
+document.querySelector('.form-footnote').textContent='Review first, then choose whether to save to the repository. No booking or email.';
+document.querySelector('.review-note').textContent=shared?'Save this inquiry to the configured shared repository. No email or booking.':'Review your details, then explicitly save an inquiry to this machine. No email or booking will be created.';
+document.querySelector('footer>small').textContent=shared?'Shared contract / Contact delivery not connected':'Local service / Contact delivery not connected';
+const approachCopy=document.querySelector('#approach li:last-child p');if(approachCopy)approachCopy.textContent='Review the summary, then choose to save it to the repository. No booking or email.';
+const button=document.createElement('button');button.type='button';button.className='button';button.id='save-local';button.textContent=shared?'Save inquiry to workspace':'Save inquiry locally';
+const status=document.createElement('p');status.setAttribute('role','status');status.className='local-receipt';
+const wrap=document.createElement('div');wrap.className='local-save';wrap.append(button,status);document.querySelector('#inquiry-review').append(wrap);
+let requestKey='',fingerprint='';
+button.addEventListener('click',async()=>{const data=Object.fromEntries(new FormData(document.querySelector('#inquiry-form')));const current=JSON.stringify(data);if(current!==fingerprint){requestKey=crypto.randomUUID();fingerprint=current;}button.disabled=true;status.textContent='Saving to the configured repository...';try{const response=await fetch('/api/inquiries',{method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':requestKey},body:current,credentials:'same-origin'});const result=await response.json();if(!response.ok)throw new Error(result.error||'save_refused');status.textContent=(result.saved==='shared'?'Saved to the shared repository. Receipt: ':'Saved locally. Receipt: ')+result.id+'. Nothing was emailed or booked.';button.textContent=result.saved==='shared'?'Saved to workspace':'Saved on this machine';}catch(error){status.textContent='Not saved: '+error.message+'. You can retry; the same inquiry will not be duplicated.';button.disabled=false;}});
+document.querySelector('#edit').addEventListener('click',()=>{button.disabled=false;button.textContent=shared?'Save inquiry to workspace':'Save inquiry locally';status.textContent='';});
+})();
