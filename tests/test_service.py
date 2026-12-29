@@ -212,6 +212,40 @@ class ConfigurationTests(unittest.TestCase):
         with patch.object(verifier.opener,'open',return_value=Anonymous()):
             with self.assertRaises(Problem):verifier.verify('synthetic-valid-access-token')
 
+    def test_pages_workflow_publishes_only_public_assets(self):
+        workflow=(ROOT/'.github/workflows/pages.yml').read_text(encoding='utf-8')
+        lines=workflow.splitlines()
+        build_lines=[]
+        in_build=False
+        in_run=False
+        run_indent=0
+        for line in lines:
+            stripped=line.strip()
+            if not in_build:
+                if stripped=='- name: Build site bundle':
+                    in_build=True
+                continue
+            if not in_run:
+                if stripped.startswith('run:'):
+                    in_run=True
+                    run_indent=len(line)-len(line.lstrip())
+                continue
+            if stripped and (len(line)-len(line.lstrip()))<=run_indent:
+                break
+            if stripped:
+                build_lines.append(stripped)
+        self.assertTrue(build_lines,'Build site bundle run commands not found')
+        build_script='\n'.join(build_lines)
+        self.assertIn('cp -r public/* _site/',build_script)
+        for forbidden in ('_site/management','_site/staff','management/','staff/','private/','backend/'):
+            self.assertNotIn(forbidden,build_script)
+        for asset in (ROOT/'public').iterdir():
+            if asset.is_file():
+                content=asset.read_text(encoding='utf-8')
+                self.assertNotIn('/management/',content,asset.name)
+                self.assertNotIn('/staff/',content,asset.name)
+
+
 
 class RestartTests(unittest.TestCase):
     def test_http_persistence_across_real_process_restart(self):

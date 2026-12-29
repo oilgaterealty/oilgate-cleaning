@@ -31,10 +31,6 @@ jobs:
         run: |
           mkdir -p _site
           cp -r public/* _site/
-          mkdir -p _site/management
-          cp -r management/* _site/management/
-          mkdir -p _site/staff
-          cp -r staff/* _site/staff/
 
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3
