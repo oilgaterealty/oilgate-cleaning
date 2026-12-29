@@ -12,28 +12,44 @@ import os
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 
-from backend.server import Application,Config,Handler,MAX_BODY
+from backend.server import Application,Config,Handler,MAX_BODY,security_headers
 
 
 class ProxyPolicy:
-    def __init__(self,origin,proxy_ip=None):
+    def __init__(self,origin,proxy_ip=None,client_ip_header='X-Real-IP'):
         parsed=urlsplit(origin)
         if parsed.scheme not in ('http','https') or not parsed.hostname or parsed.path or parsed.query or parsed.fragment or parsed.username or parsed.password:
             raise ValueError('Exact public origin required')
         if parsed.scheme=='http' and parsed.hostname!='127.0.0.1':raise ValueError('HTTP is loopback-only')
         if parsed.scheme=='https' and not proxy_ip:raise ValueError('Explicit trusted proxy IP required')
+        if not isinstance(client_ip_header,str) or not client_ip_header or client_ip_header.lower() in ('x-forwarded-for','forwarded'):
+            raise ValueError('Explicit non-forwarded client IP header required')
         self.origin,self.authority,self.secure=origin,parsed.netloc,parsed.scheme=='https'
         self.proxy_ip=str(ipaddress.ip_address(proxy_ip)) if proxy_ip else None
+        self.client_ip_header=client_ip_header
 
     def check(self,scope,headers):
         forwarded=[key for key in headers if key.lower().startswith('x-forwarded-') or key.lower()=='forwarded']
+        real_ips=headers.get_all(self.client_ip_header,[])
         if self.secure:
             peer=(scope.get('client') or ('',0))[0]
             if peer!=self.proxy_ip or headers.get_all('X-Forwarded-Proto',[])!=['https']:
                 return False
             if any(name.lower() not in ('x-forwarded-proto',) for name in forwarded):return False
-        elif forwarded:return False
+            if len(real_ips)>1:return False
+            if len(real_ips)==1:
+                try:ipaddress.ip_address(real_ips[0].strip())
+                except ValueError:return False
+        elif forwarded or real_ips:return False
         return True
+
+    def client_ip(self,scope,headers):
+        peer=(scope.get('client') or ('127.0.0.1',0))[0]
+        if self.secure and peer==self.proxy_ip:
+            real_ips=headers.get_all(self.client_ip_header,[])
+            if len(real_ips)==1:
+                return str(ipaddress.ip_address(real_ips[0].strip()))
+        return peer
 
 
 class Bridge(Handler):
@@ -53,10 +69,12 @@ class ASGIApplication:
         for name,value in scope.get('headers',[]):headers[name.decode('latin-1')]=value.decode('latin-1')
         async def reject(status,code):
             raw=json.dumps({'error':code}).encode()
-            await send({'type':'http.response.start','status':status,'headers':[(b'content-type',b'application/json'),(b'cache-control',b'no-store')]})
+            resp_headers=[(b'content-type',b'application/json'),(b'cache-control',b'no-store')]
+            resp_headers.extend((k.lower().encode('ascii'),v.encode('latin-1')) for k,v in security_headers(self.policy.secure))
+            await send({'type':'http.response.start','status':status,'headers':resp_headers})
             await send({'type':'http.response.body','body':raw})
         raw_target=scope.get('raw_path',scope.get('path','/').encode())
-        probe=(scope.get('client') or ('',0))[0]=='127.0.0.1' and headers.get_all('Host',[])==['127.0.0.1:8174'] and scope['method']=='GET' and raw_target in (b'/live',b'/ready') and not scope.get('query_string') and not any(k.lower().startswith('x-forwarded-') or k.lower()=='forwarded' for k in headers)
+        probe=(scope.get('client') or ('',0))[0]=='127.0.0.1' and headers.get_all('Host',[])==['127.0.0.1:8174'] and scope['method']=='GET' and raw_target in (b'/live',b'/ready') and not scope.get('query_string') and not any(k.lower().startswith('x-forwarded-') or k.lower()=='forwarded' or k.lower()==self.policy.client_ip_header.lower() for k in headers)
         if not probe and not self.policy.check(scope,headers):await reject(403,'proxy_refused');return
         authority='127.0.0.1:8174' if probe else self.policy.authority
         if headers.get_all('Host',[])!=[authority]:await reject(421,'unexpected_host');return
@@ -79,7 +97,9 @@ class ASGIApplication:
         handler.command=scope['method'];handler.requestline=handler.command+' '+target+' HTTP/1.1'
         handler.request_version='HTTP/1.1';handler.headers=headers
         handler.rfile=io.BytesIO(body);handler.wfile=io.BytesIO();handler.output_headers=[]
-        handler.client_address=scope.get('client') or ('127.0.0.1',0)
+        peer_port=(scope.get('client') or ('127.0.0.1',0))[1]
+        client_ip='127.0.0.1' if probe else self.policy.client_ip(scope,headers)
+        handler.client_address=(client_ip,peer_port)
         handler.server=SimpleNamespace(app=self.app,authority=authority,origin=self.policy.origin)
         await asyncio.to_thread(handler.dispatch)
         await send({'type':'http.response.start','status':handler.status,'headers':handler.output_headers})

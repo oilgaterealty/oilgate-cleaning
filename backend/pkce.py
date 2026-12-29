@@ -33,14 +33,24 @@ class SocialPKCE:
     def enabled(self):
         return self.config.google_login and self.config.auth_configured
 
-    def seed(self):
+    def seed(self,existing_browser=None):
         if not self.enabled():raise LoginError('login_not_configured')
-        browser=secrets.token_urlsafe(32)
-        csrf=secrets.token_urlsafe(32)
+        now_ts=time.time()
         with self.lock:
-            self.pending={k:v for k,v in self.pending.items() if v['until']>time.time()}
-            if len(self.pending)>=100:raise LoginError('login_capacity')
-            self.pending[browser]={'csrf':csrf,'until':time.time()+300,'phase':'seed'}
+            self.pending={k:v for k,v in self.pending.items() if v['until']>now_ts}
+            if existing_browser and existing_browser in self.pending and self.pending[existing_browser]['phase']=='seed':
+                flow=self.pending[existing_browser]
+                flow['until']=now_ts+300
+                flow['created']=time.monotonic()
+                return existing_browser,flow['csrf']
+            if len(self.pending)>=100:
+                seeds=[k for k,v in self.pending.items() if v['phase']=='seed']
+                if not seeds:raise LoginError('login_capacity')
+                oldest=min(seeds,key=lambda k:self.pending[k].get('created',self.pending[k]['until']))
+                del self.pending[oldest]
+            browser=secrets.token_urlsafe(32)
+            csrf=secrets.token_urlsafe(32)
+            self.pending[browser]={'csrf':csrf,'until':now_ts+300,'phase':'seed','created':time.monotonic()}
         return browser,csrf
 
     def begin(self,browser,csrf,origin):
