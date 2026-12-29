@@ -12,6 +12,7 @@ import ipaddress
 import http.cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -29,11 +30,39 @@ VERSION = '0.2.0-local'
 MAX_BODY = 16384
 SERVICES = ('House cleaning', 'Short-term rental cleaning')
 TIMEFRAMES = ('Just exploring', 'Within the next few weeks', 'In the coming months', 'Timing to be discussed')
+CSP = (
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; "
+    "connect-src 'self'; object-src 'none'; base-uri 'none'; "
+    "frame-ancestors 'none'; form-action 'self'"
+)
+RATE_LIMITS = {
+    'intake': (30, 60),
+    'auth': (20, 60),
+    'session': (30, 60),
+    'management': (60, 60),
+    'readiness': (20, 60),
+}
+MAX_RATE_KEYS = 4096
+MAX_SESSIONS_GLOBAL = 100
+MAX_SESSIONS_PER_USER = 5
+
+
+def security_headers(secure=False):
+    headers = [
+        ('X-Content-Type-Options', 'nosniff'),
+        ('Referrer-Policy', 'no-referrer'),
+        ('X-Frame-Options', 'DENY'),
+        ('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=(), usb=()'),
+        ('Content-Security-Policy', CSP),
+    ]
+    if secure:
+        headers.append(('Strict-Transport-Security', 'max-age=31536000; includeSubDomains'))
+    return headers
 
 
 class Problem(Exception):
-    def __init__(self, status, code):
-        self.status, self.code = status, code
+    def __init__(self, status, code, headers=None):
+        self.status, self.code, self.headers = status, code, headers
 
 
 def uid(value):
@@ -392,12 +421,22 @@ class Application:
     def repository_for(self,token):
         return self.repo.for_token(token) if self.config.repository=='shared' else self.repo
 
-    def session(self,token,lifetime=1800):
+    def session(self,token,lifetime=1800,user_id=None):
         sid,csrf=secrets.token_urlsafe(32),secrets.token_urlsafe(32)
+        now_ts=time.time()
         with self.lock:
-            self.sessions={k:v for k,v in self.sessions.items() if v['until']>time.time()}
-            if len(self.sessions)>=100:raise Problem(429,'session_limit')
-            self.sessions[sid]={'token':token,'csrf':csrf,'until':time.time()+min(1800,lifetime)}
+            self.sessions={k:v for k,v in self.sessions.items() if v['until']>now_ts}
+            if user_id is not None:
+                user_sids=[k for k,v in self.sessions.items() if v.get('user_id')==user_id]
+                while len(user_sids)>=MAX_SESSIONS_PER_USER:
+                    oldest_sid=min(user_sids,key=lambda k:self.sessions[k].get('created',self.sessions[k]['until']))
+                    del self.sessions[oldest_sid]
+                    user_sids.remove(oldest_sid)
+            if len(self.sessions)>=MAX_SESSIONS_GLOBAL:
+                min_until=min(v['until'] for v in self.sessions.values())
+                retry_after=max(1,int(math.ceil(min_until-now_ts)))
+                raise Problem(429,'session_limit',{'Retry-After':str(retry_after)})
+            self.sessions[sid]={'token':token,'csrf':csrf,'until':now_ts+min(1800,lifetime),'user_id':user_id,'created':time.monotonic()}
         return sid,csrf
 
     def principal(self, handler):
@@ -428,13 +467,34 @@ class Application:
             raise Problem(403, 'staff_not_authorized')
         return user_id, role, token, session
 
-    def rate(self, ip):
+    def rate(self, ip, bucket='intake'):
+        limit, window = RATE_LIMITS[bucket]
+        key = (bucket, ip)
+        now_mono = time.monotonic()
+        cutoff = now_mono - window
         with self.lock:
-            cutoff = time.monotonic() - 60
-            self.rates[ip] = [stamp for stamp in self.rates.get(ip, []) if stamp > cutoff]
-            if len(self.rates[ip]) >= 30:
-                raise Problem(429, 'rate_limited')
-            self.rates[ip].append(time.monotonic())
+            stamps = [stamp for stamp in self.rates.get(key, []) if stamp > cutoff]
+            if len(stamps) >= limit:
+                self.rates[key] = stamps
+                retry_after = max(1, int(math.ceil(stamps[0] + window - now_mono)))
+                raise Problem(429, 'rate_limited', {'Retry-After': str(retry_after)})
+            if key not in self.rates and len(self.rates) >= MAX_RATE_KEYS:
+                expired = []
+                for existing_key, existing_stamps in self.rates.items():
+                    _, existing_window = RATE_LIMITS[existing_key[0]]
+                    existing_cutoff = now_mono - existing_window
+                    kept = [s for s in existing_stamps if s > existing_cutoff]
+                    if kept:
+                        self.rates[existing_key] = kept
+                    else:
+                        expired.append(existing_key)
+                for existing_key in expired:
+                    del self.rates[existing_key]
+                while len(self.rates) >= MAX_RATE_KEYS:
+                    oldest_key = min(self.rates, key=lambda k: self.rates[k][-1])
+                    del self.rates[oldest_key]
+            stamps.append(now_mono)
+            self.rates[key] = stamps
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -458,9 +518,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Type', content_type)
         self.send_header('Content-Length', str(len(raw)))
         self.send_header('Cache-Control', 'no-store')
-        self.send_header('X-Content-Type-Options', 'nosniff')
-        self.send_header('Referrer-Policy', 'no-referrer')
-        self.send_header('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
+        origin = getattr(getattr(self, 'server', None), 'origin', '')
+        secure = isinstance(origin, str) and origin.startswith('https://')
+        for key, value in security_headers(secure):
+            self.send_header(key, value)
         for key,value in (extra or {}).items():
             for item in value if isinstance(value,list) else [value]:
                 self.send_header(key,item)
@@ -559,17 +620,18 @@ class Handler(BaseHTTPRequestHandler):
                 self.asset(ROOT/'staff'/({'/staff':'index.html','/staff/styles.css':'styles.css','/staff/app.js':'app.js'}[path]))
                 return
             if path=='/auth/bootstrap':
-                self.app.rate(self.client_address[0])
-                browser,csrf=self.app.login.seed()
+                self.app.rate(self.client_address[0],'auth')
+                browser,csrf=self.app.login.seed(self.cookie('cleaning_login'))
                 self.respond(200,{'csrf':csrf},extra={'Set-Cookie':self.cookie_header('cleaning_login',browser,300,'Lax')})
                 return
             if path=='/auth/begin':
                 keys(self.body(),())
-                self.app.rate(self.client_address[0])
+                self.app.rate(self.client_address[0],'auth')
                 url=self.app.login.begin(self.cookie('cleaning_login'),self.headers.get('X-Login-CSRF',''),self.server.origin)
                 self.respond(200,{'authorize_url':url})
                 return
             if path=='/auth/callback':
+                self.app.rate(self.client_address[0],'auth')
                 try:
                     if not callback_query or set(callback_query)!= {'state','code'} or any(len(v)!=1 for v in callback_query.values()):
                         raise LoginError('login_callback_refused')
@@ -578,7 +640,7 @@ class Handler(BaseHTTPRequestHandler):
                     if self.app.config.members.get(user_id) not in ('manager','cleaner'):raise LoginError('staff_not_authorized')
                     old_sid=self.cookie('cleaning_session')
                     with self.app.lock:self.app.sessions.pop(old_sid,None)
-                    sid,_=self.app.session(token,lifetime)
+                    sid,_=self.app.session(token,lifetime,user_id=user_id)
                     self.respond(303,b'',extra={'Location':'/manage','Set-Cookie':[self.cookie_header('cleaning_session',sid,lifetime),self.cookie_header('cleaning_login','',0,'Lax')]})
                 except (LoginError,Problem,ValueError):
                     # No provider error/code/token is rendered; clean the query immediately.
@@ -586,6 +648,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path in ('/health/live','/health/ready','/version','/api/runtime','/live','/ready','/api/version'):
                 if path in ('/health/ready','/ready'):
+                    self.app.rate(self.client_address[0],'readiness')
                     if self.app.config.repository=='local':
                         with self.app.repo.connect() as db:db.execute('SELECT version FROM schema_version').fetchone()
                     else:self.app.repo.ready()
@@ -597,7 +660,7 @@ class Handler(BaseHTTPRequestHandler):
                     self.respond(200, {'status':'live','version':VERSION,'mode':self.app.config.mode,'revision':self.app.config.build_sha or 'unversioned'})
                 return
             if path == '/api/inquiries':
-                self.app.rate(self.client_address[0])
+                self.app.rate(self.client_address[0],'intake')
                 data = Repository.intake(self.body())
                 if self.app.config.repository=='shared':
                     result=self.app.repo.intake_create(data,self.headers.get('Idempotency-Key'))
@@ -609,12 +672,13 @@ class Handler(BaseHTTPRequestHandler):
                 filename = 'index.html' if path in ('/','/index.html') else path[1:]
                 self.asset(ROOT/'public'/filename)
                 return
+            self.app.rate(self.client_address[0],'session' if path == '/api/session' else 'management')
             user_id,role,token,session = self.app.principal(self)
             repo=self.app.repository_for(token)
             if path == '/api/session':
                 if self.command == 'POST':
                     keys(self.body(), ())
-                    sid,csrf = self.app.session(token)
+                    sid,csrf = self.app.session(token,user_id=user_id)
                     self.respond(201, {'csrf':csrf,'role':role}, extra={'Set-Cookie':self.cookie_header('cleaning_session',sid)})
                 elif self.command == 'DELETE':
                     keys(self.body(), ())
@@ -669,11 +733,11 @@ class Handler(BaseHTTPRequestHandler):
                     data['cleaner_id']=uid(data['cleaner_id'])
                 self.respond(200,repo.update(resource,record_id,data,version,user_id,role))
         except Problem as exc:
-            self.respond(exc.status, {'error':exc.code})
+            self.respond(exc.status, {'error':exc.code}, extra=exc.headers)
         except LoginError as exc:
             self.respond(503 if exc.code=='login_not_configured' else 403, {'error':exc.code})
         except SharedError as exc:
-            self.respond(exc.status, {'error':exc.code})
+            self.respond(exc.status, {'error':exc.code}, extra={'Retry-After':'60'} if exc.status==429 else None)
         except (ValueError,TypeError):
             self.respond(422, {'error':'invalid_fields'})
         except sqlite3.IntegrityError:
