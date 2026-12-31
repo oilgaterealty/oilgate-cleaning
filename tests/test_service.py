@@ -185,7 +185,29 @@ class ServiceTests(unittest.TestCase):
             raw=json.dumps(body)
             self.assertNotIn(self.temp.name,raw)
             self.assertNotIn('sb_publishable',raw)
-            self.assertEqual(headers['Cache-Control'],'no-store')
+            self.assertEqual(headers['Cache-Control'],'private, no-store, no-cache, must-revalidate, max-age=0')
+
+    def test_strict_cache_control_headers_and_local_logout_revocation(self):
+        expected_cc='private, no-store, no-cache, must-revalidate, max-age=0'
+        status,session,headers=self.call('/api/session','POST',{},'test-manager')
+        self.assertEqual(status,201)
+        self.assertEqual(headers['Cache-Control'],expected_cc)
+        cookie=headers['Set-Cookie'].split(';')[0]
+        sid=cookie.split('=',1)[1]
+        self.assertIn(sid,self.server.app.sessions)
+        for path in ['/staff','/manage','/manage/app.js','/api/session','/api/manage/jobs','/health/live']:
+            st,_,hdrs=self.call(path,headers={'Cookie':cookie})
+            self.assertEqual(st,200,path)
+            self.assertEqual(hdrs['Cache-Control'],expected_cc,path)
+        st,body,hdrs=self.call('/api/session','DELETE',{},headers={'Cookie':cookie,'X-CSRF-Token':session['csrf']})
+        self.assertEqual(st,200)
+        self.assertEqual(body,{'signed_out':True})
+        self.assertEqual(hdrs['Cache-Control'],expected_cc)
+        self.assertIn('cleaning_session=;',hdrs['Set-Cookie'])
+        self.assertIn('Max-Age=0',hdrs['Set-Cookie'])
+        self.assertNotIn(sid,self.server.app.sessions)
+        self.assertEqual(self.call('/manage',headers={'Cookie':cookie})[0],401)
+        self.assertEqual(self.call('/api/session',headers={'Cookie':cookie})[0],401)
 
 
 class ConfigurationTests(unittest.TestCase):

@@ -273,9 +273,14 @@ class ASGITests(unittest.TestCase):
             await self.application(scope,receive,send);return output
         return asyncio.run(run())
     def test_asgi_routes_and_consistent_framing(self):
-        self.assertEqual(self.call('/live')[0]['status'],200)
+        expected_cc=b'private, no-store, no-cache, must-revalidate, max-age=0'
+        live=self.call('/live')
+        self.assertEqual(live[0]['status'],200)
+        self.assertEqual(dict(live[0]['headers'])[b'cache-control'],expected_cc)
         self.assertEqual(self.call('/manage')[0]['status'],401)
-        self.assertEqual(self.call('/api/inquiries','POST',b'{}xxx',[(b'content-length',b'2')])[0]['status'],400)
+        bad=self.call('/api/inquiries','POST',b'{}xxx',[(b'content-length',b'2')])
+        self.assertEqual(bad[0]['status'],400)
+        self.assertEqual(dict(bad[0]['headers'])[b'cache-control'],expected_cc)
         self.assertEqual(self.call('/api/inquiries','POST',b'{}',[(b'content-length',b'2'),(b'content-length',b'2')])[0]['status'],400)
         self.assertEqual(self.call('/api/inquiries','POST',b'{}',[(b'transfer-encoding',b'chunked')])[0]['status'],400)
     def test_exact_proxy_trust_and_secure_cookie_policy(self):
