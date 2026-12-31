@@ -1,26 +1,62 @@
 {
+  "schema_version": "1.0.0",
   "application": "Oilgate Cleaning",
   "status": "unregistered-code-scaffold",
   "business_scope": "Cleaning inquiry intake and cleaner/job management",
   "accountable_role": "Pepper (owner-described role; access unverified)",
   "deployment_platform": "Coolify",
-  "repository": null,
-  "approved_branch": null,
-  "application_uuid": null,
-  "server": null,
-  "candidate_hostname": null,
-  "immutable_python_image": null,
+  "repository": {
+    "status": "validated-source",
+    "slug": "oilgaterealty/oilgate-cleaning"
+  },
+  "approved_branch": {
+    "status": "pending-owner-approval",
+    "branch": "main"
+  },
+  "application_uuid": {
+    "status": "pending-owner-approval",
+    "env_source": "coolify-managed-on-enrollment",
+    "format": "uuid-v4"
+  },
+  "server": {
+    "status": "pending-owner-approval",
+    "target": "owner-approved-coolify-host"
+  },
+  "candidate_hostname": {
+    "status": "pending-owner-approval",
+    "env_var": "CLEANING_PUBLIC_ORIGIN",
+    "scheme": "https"
+  },
+  "immutable_python_image": {
+    "status": "pending-owner-approval",
+    "build_arg": "PYTHON_IMAGE",
+    "format": "python:3.12-slim@sha256:<64-hex-digest>"
+  },
   "auto_deploy": "required-after-approved-enrollment",
   "container_user": "1001:1001",
   "listen": "127.0.0.1:8174",
   "published_ports": [],
   "health_routes": ["/live", "/ready", "/api/version"],
   "tls": "approved-platform-reverse-proxy-required",
+  "reverse_proxy_headers": {
+    "trusted_proxy_ip_env": "CLEANING_TRUSTED_PROXY_IP",
+    "public_origin_env": "CLEANING_PUBLIC_ORIGIN",
+    "allowed_forwarded_headers": ["X-Forwarded-Proto"],
+    "required_forwarded_proto": "https",
+    "strip_other_forwarded_headers": true,
+    "loopback_health_probes_forbid_forwarded_headers": true
+  },
   "resource_limits": {"memory_mb": 256, "cpus": 0.5, "pids": 64},
   "restart_policy": "on-failure-with-bounded-platform-retries",
   "state_classification": "private-customer-contact-and-staff-operations",
-  "backup_restore_evidence": null,
-  "rollback_image": null,
+  "backup_restore_evidence": {
+    "status": "pending-owner-approval",
+    "verification_test": "tests/test_backup_restore.py"
+  },
+  "rollback_image": {
+    "status": "pending-owner-approval",
+    "policy": "retain-prior-immutable-digest"
+  },
   "external_actions_performed": false,
   "paid_infrastructure_approved": false
 }

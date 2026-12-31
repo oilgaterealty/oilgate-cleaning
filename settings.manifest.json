@@ -1,0 +1,31 @@
+{
+  "schemaVersion": "1.0.0",
+  "repository": "oilgaterealty/oilgate-cleaning",
+  "runtime": "python-asgi-coolify",
+  "deploymentStatus": "unregistered-candidate",
+  "supabase": {
+    "expectedProjectRef": "owner-approved-shared-realty",
+    "configSources": ["backend/config.example.env"]
+  },
+  "deployTemplate": "deploy/coolify-candidate.json",
+  "asgiEntrypoint": "backend/asgi.py",
+  "protectedFiles": [
+    "deploy/coolify-candidate.json",
+    ".github/workflows/pre-release-check.yml"
+  ],
+  "variables": [
+    { "name": "CLEANING_MODE", "scope": "server", "runtime": "python-asgi", "required": true, "secret": false, "sources": ["backend/config.example.env"], "description": "Runtime mode (local or production)." },
+    { "name": "CLEANING_DB_PATH", "scope": "server", "runtime": "python-asgi", "required": false, "secret": false, "sources": ["backend/config.example.env"], "description": "Local SQLite private state path when CLEANING_REPOSITORY=local." },
+    { "name": "CLEANING_AUTH_ORIGIN", "scope": "server", "runtime": "python-asgi", "required": true, "secret": false, "sources": ["backend/config.example.env"], "description": "Approved shared Supabase Auth HTTPS origin." },
+    { "name": "CLEANING_AUTH_PUBLISHABLE_KEY", "scope": "server", "runtime": "python-asgi", "required": true, "secret": false, "sources": ["backend/config.example.env"], "description": "Approved Supabase publishable key (never a service-role key)." },
+    { "name": "CLEANING_STAFF_UUID_ROLES", "scope": "server", "runtime": "python-asgi", "required": true, "secret": true, "sources": ["backend/config.example.env"], "description": "JSON map of verified staff UUIDs to manager or cleaner roles." },
+    { "name": "CLEANING_GOOGLE_LOGIN", "scope": "server", "runtime": "python-asgi", "required": false, "secret": false, "sources": ["backend/config.example.env"], "description": "Boolean flag enabling Google OAuth login." },
+    { "name": "CLEANING_REPOSITORY", "scope": "server", "runtime": "python-asgi", "required": true, "secret": false, "sources": ["backend/config.example.env"], "description": "Data backend selector (local or shared)." },
+    { "name": "CLEANING_SHARED_ORIGIN", "scope": "server", "runtime": "python-asgi", "required": false, "secret": false, "sources": ["backend/config.example.env"], "description": "Approved shared PostgREST HTTPS origin when CLEANING_REPOSITORY=shared." },
+    { "name": "CLEANING_WORKSPACE_UUID", "scope": "server", "runtime": "python-asgi", "required": false, "secret": false, "sources": ["backend/config.example.env"], "description": "Approved cleaning workspace UUID for shared repository isolation." },
+    { "name": "CLEANING_PRODUCTION_ENABLED", "scope": "server", "runtime": "python-asgi", "required": true, "secret": false, "sources": ["backend/config.example.env"], "description": "Explicit production activation gate (remains false until owner approval)." },
+    { "name": "CLEANING_PUBLIC_ORIGIN", "scope": "server", "runtime": "python-asgi", "required": true, "secret": false, "sources": ["backend/config.example.env", "deploy/coolify-candidate.json"], "description": "Exact approved public HTTPS origin without path or trailing slash." },
+    { "name": "CLEANING_TRUSTED_PROXY_IP", "scope": "server", "runtime": "python-asgi", "required": true, "secret": false, "sources": ["backend/config.example.env", "deploy/coolify-candidate.json"], "description": "Single verified reverse-proxy peer IP (no wildcards) enforced by backend/asgi.py ProxyPolicy." },
+    { "name": "CLEANING_BUILD_SHA", "scope": "server", "runtime": "python-asgi", "required": false, "secret": false, "sources": ["backend/config.example.env"], "description": "Validated 40-character lowercase source git commit SHA." }
+  ]
+}

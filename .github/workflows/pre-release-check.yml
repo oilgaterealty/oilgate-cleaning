@@ -1,0 +1,20 @@
+name: Pre-Release Settings Check
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  settings-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Validate settings manifest, Coolify template, and ASGI proxy policy
+        run: python3 scripts/check_settings_manifest.py
+      - name: Run unit tests
+        run: python3 -m unittest discover -s tests -v
