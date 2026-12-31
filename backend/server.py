@@ -27,6 +27,8 @@ from backend.shared import SharedRepository,SharedError
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = '0.2.0-local'
 MAX_BODY = 16384
+NO_STORE_CACHE_CONTROL = 'private, no-store, no-cache, must-revalidate, max-age=0'
+IMMUTABLE_ASSET_CACHE_CONTROL = 'public, max-age=31536000, immutable'
 SERVICES = ('House cleaning', 'Short-term rental cleaning')
 TIMEFRAMES = ('Just exploring', 'Within the next few weeks', 'In the coming months', 'Timing to be discussed')
 
@@ -452,12 +454,24 @@ class Handler(BaseHTTPRequestHandler):
     def send_error(self, code, message=None, explain=None):
         self.respond(code, {'error':'http_request_refused'})
 
+    def cache_control_for(self, status, extra=None):
+        if extra and any(k.lower() == 'cache-control' for k in extra):
+            return None
+        target = getattr(self, 'requestline', '')
+        parts = target.split()
+        path = parts[1] if len(parts) > 1 else ''
+        if status == 200 and path.startswith('/assets/') and '.' in path.rsplit('/', 1)[-1]:
+            return IMMUTABLE_ASSET_CACHE_CONTROL
+        return NO_STORE_CACHE_CONTROL
+
     def respond(self, status, data, content_type='application/json; charset=utf-8', extra=None):
         raw = json.dumps(data).encode() if isinstance(data, (dict,list)) else data
         self.send_response(status)
         self.send_header('Content-Type', content_type)
         self.send_header('Content-Length', str(len(raw)))
-        self.send_header('Cache-Control', 'no-store')
+        cache_control = self.cache_control_for(status, extra)
+        if cache_control is not None:
+            self.send_header('Cache-Control', cache_control)
         self.send_header('X-Content-Type-Options', 'nosniff')
         self.send_header('Referrer-Policy', 'no-referrer')
         self.send_header('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")

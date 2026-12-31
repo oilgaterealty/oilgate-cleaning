@@ -12,7 +12,7 @@ import os
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 
-from backend.server import Application,Config,Handler,MAX_BODY
+from backend.server import Application,Config,Handler,MAX_BODY,NO_STORE_CACHE_CONTROL
 
 
 class ProxyPolicy:
@@ -53,7 +53,7 @@ class ASGIApplication:
         for name,value in scope.get('headers',[]):headers[name.decode('latin-1')]=value.decode('latin-1')
         async def reject(status,code):
             raw=json.dumps({'error':code}).encode()
-            await send({'type':'http.response.start','status':status,'headers':[(b'content-type',b'application/json'),(b'cache-control',b'no-store')]})
+            await send({'type':'http.response.start','status':status,'headers':[(b'content-type',b'application/json'),(b'cache-control',NO_STORE_CACHE_CONTROL.encode('ascii'))]})
             await send({'type':'http.response.body','body':raw})
         raw_target=scope.get('raw_path',scope.get('path','/').encode())
         probe=(scope.get('client') or ('',0))[0]=='127.0.0.1' and headers.get_all('Host',[])==['127.0.0.1:8174'] and scope['method']=='GET' and raw_target in (b'/live',b'/ready') and not scope.get('query_string') and not any(k.lower().startswith('x-forwarded-') or k.lower()=='forwarded' for k in headers)
