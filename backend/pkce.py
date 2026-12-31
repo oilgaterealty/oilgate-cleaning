@@ -53,22 +53,29 @@ class SocialPKCE:
             nonce=secrets.token_urlsafe(32)
             flow.update(phase='provider',verifier=verifier,nonce=nonce,origin=origin)
         challenge=base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b'=').decode()
-        # App nonce travels inside the exact callback redirect_to, not GoTrue's own
-        # reserved provider state parameter. Browser cookie is independently bound.
-        callback=origin+'/auth/callback?state='+nonce
+        # Supabase GoTrue returns only ?code=<uuid> to redirect_to; PKCE verifier and
+        # single-use browser cookie bind the flow. Optional state is checked if present.
+        callback=origin+'/auth/callback'
         return self.config.auth_url+'/auth/v1/authorize?'+parse.urlencode({
             'provider':'google','redirect_to':callback,'code_challenge':challenge,
             'code_challenge_method':'s256','prompt':'select_account'})
 
+    def clear(self,browser):
+        if not browser:return
+        with self.lock:
+            self.pending.pop(browser,None)
+
     def finish(self,browser,nonce,code,origin):
         if not self.enabled():raise LoginError('login_not_configured')
         with self.lock:
-            flow=self.pending.get(browser)
-            if not flow or flow['until']<=time.time() or flow['phase']!='provider' or flow['origin']!=origin or not secrets.compare_digest(flow['nonce'],nonce):
+            # Consume immediately so single-use PKCE state is cleared on both success and failure.
+            flow=self.pending.pop(browser,None)
+        if not flow or flow['until']<=time.time() or flow['phase']!='provider' or flow['origin']!=origin:
+            raise LoginError('login_state_refused')
+        if nonce is not None:
+            if not isinstance(nonce,str) or not nonce or not secrets.compare_digest(flow['nonce'],nonce):
                 raise LoginError('login_state_refused')
-            # Consume before network activity. A failed/uncertain exchange cannot be replayed.
-            self.pending.pop(browser)
-        if not re.fullmatch(r'[a-fA-F0-9-]{36}',code):raise LoginError('login_code_refused')
+        if not isinstance(code,str) or not re.fullmatch(r'[a-fA-F0-9-]{36}',code):raise LoginError('login_code_refused')
         return self.exchange(code,flow['verifier'])
 
     def exchange(self,code,verifier):
