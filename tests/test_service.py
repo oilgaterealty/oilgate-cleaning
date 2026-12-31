@@ -202,7 +202,7 @@ class ConfigurationTests(unittest.TestCase):
         class Response:
             def __enter__(self):return self
             def __exit__(self,*args):pass
-            def read(self,*args):return json.dumps({'id':OTHER,'user_metadata':{'role':'manager'},'email':'owner@example.invalid'}).encode()
+            def read(self,*args):return json.dumps({'id':OTHER,'user_metadata':{'role':'manager'},'email':'owner@example.invalid','email_confirmed_at':'2026-01-01T00:00:00Z'}).encode()
         with patch.object(verifier.opener,'open',return_value=Response()) as opening:
             self.assertEqual(verifier.verify('synthetic-valid-access-token'),OTHER)
             sent=opening.call_args.args[0]

@@ -62,12 +62,15 @@ def now():
 
 class Config:
     def __init__(self, *, db=None, auth_url='', publishable_key='', members=None, mode='local',google_login=False,
-                 repository='local',shared_origin='',workspace='',production_enabled=False,public_origin='',trusted_proxy='',build_sha=''):
+                 repository='local',shared_origin='',workspace='',production_enabled=False,public_origin='',trusted_proxy='',build_sha='',oauth_client_id=''):
         if mode not in ('local','production'):raise ValueError('Unknown runtime mode')
         self.mode=mode
         self.public_origin=public_origin
         self.trusted_proxy=trusted_proxy
         self.build_sha=build_sha
+        if not isinstance(oauth_client_id,str) or '\n' in oauth_client_id or '\r' in oauth_client_id:
+            raise ValueError('Invalid OAuth client ID')
+        self.oauth_client_id=oauth_client_id.strip()
         self.db = Path(db or ROOT / '.state' / 'cleaning.sqlite3').resolve()
         for static in ('public', 'private', 'management'):
             if self.db.is_relative_to(ROOT / static):
@@ -123,7 +126,8 @@ class Config:
                    repository=os.environ.get('CLEANING_REPOSITORY','local'),
                    shared_origin=os.environ.get('CLEANING_SHARED_ORIGIN',''),workspace=os.environ.get('CLEANING_WORKSPACE_UUID',''),
                    production_enabled=os.environ.get('CLEANING_PRODUCTION_ENABLED','false')=='true',
-                   public_origin=os.environ.get('CLEANING_PUBLIC_ORIGIN',''),trusted_proxy=os.environ.get('CLEANING_TRUSTED_PROXY_IP',''),build_sha=os.environ.get('CLEANING_BUILD_SHA',''))
+                   public_origin=os.environ.get('CLEANING_PUBLIC_ORIGIN',''),trusted_proxy=os.environ.get('CLEANING_TRUSTED_PROXY_IP',''),build_sha=os.environ.get('CLEANING_BUILD_SHA',''),
+                   oauth_client_id=os.environ.get('CLEANING_AUTH_OAUTH_CLIENT_ID',''))
 
 
 class NoRedirect(request.HTTPRedirectHandler):
@@ -151,8 +155,20 @@ class SupabaseVerifier:
         try:
             with self.opener.open(req, timeout=5) as response:
                 data = json.loads(response.read(65537))
-            if not isinstance(data, dict) or data.get('is_anonymous') is True:
+            if not isinstance(data, dict):
                 raise ValueError('No staff identity')
+            if data.get('is_anonymous') is True:
+                raise Problem(403, 'anonymous_identity_refused')
+            email_confirmed_at = data.get('email_confirmed_at')
+            if not isinstance(email_confirmed_at, str) or not email_confirmed_at.strip():
+                raise Problem(403, 'email_not_confirmed')
+            app_meta = data.get('app_metadata') if isinstance(data.get('app_metadata'), dict) else {}
+            client_id = data.get('client_id') if 'client_id' in data else app_meta.get('client_id')
+            if self.config.oauth_client_id:
+                if not isinstance(client_id, str) or not secrets.compare_digest(client_id, self.config.oauth_client_id):
+                    raise Problem(403, 'oauth_client_refused')
+            elif client_id not in (None, ''):
+                raise Problem(403, 'oauth_client_refused')
             return uid(data['id'])
         except error.HTTPError as exc:
             raise Problem(401 if exc.code in (401, 403) else 503, 'identity_refused') from None
@@ -570,10 +586,13 @@ class Handler(BaseHTTPRequestHandler):
                 self.respond(200,{'authorize_url':url})
                 return
             if path=='/auth/callback':
+                browser=''
                 try:
-                    if not callback_query or set(callback_query)!= {'state','code'} or any(len(v)!=1 for v in callback_query.values()):
+                    browser=self.cookie('cleaning_login')
+                    if not callback_query or 'code' not in callback_query or not set(callback_query) <= {'code','state'} or any(len(v)!=1 for v in callback_query.values()):
                         raise LoginError('login_callback_refused')
-                    token,lifetime=self.app.login.finish(self.cookie('cleaning_login'),callback_query['state'][0],callback_query['code'][0],self.server.origin)
+                    state=callback_query['state'][0] if 'state' in callback_query else None
+                    token,lifetime=self.app.login.finish(browser,state,callback_query['code'][0],self.server.origin)
                     user_id=self.app.verifier.verify(token)
                     if self.app.config.members.get(user_id) not in ('manager','cleaner'):raise LoginError('staff_not_authorized')
                     old_sid=self.cookie('cleaning_session')
@@ -581,6 +600,7 @@ class Handler(BaseHTTPRequestHandler):
                     sid,_=self.app.session(token,lifetime)
                     self.respond(303,b'',extra={'Location':'/manage','Set-Cookie':[self.cookie_header('cleaning_session',sid,lifetime),self.cookie_header('cleaning_login','',0,'Lax')]})
                 except (LoginError,Problem,ValueError):
+                    self.app.login.clear(browser)
                     # No provider error/code/token is rendered; clean the query immediately.
                     self.respond(303,b'',extra={'Location':'/staff','Set-Cookie':self.cookie_header('cleaning_login','',0,'Lax')})
                 return

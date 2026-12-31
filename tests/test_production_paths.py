@@ -49,7 +49,7 @@ class LoginTests(unittest.TestCase):
             self.exchanges.append(req)
             return Reply({'access_token':TOKEN,'expires_in':600,'refresh_token':'MUST-NOT-BE-RETAINED'})
         self.server.app.login.opener.open=exchange
-        self.server.app.verifier.opener.open=lambda req,**kwargs:Reply({'id':MANAGER,'is_anonymous':False})
+        self.server.app.verifier.opener.open=lambda req,**kwargs:Reply({'id':MANAGER,'is_anonymous':False,'email_confirmed_at':'2026-01-01T00:00:00Z'})
 
     def tearDown(self):
         self.server.shutdown();self.server.server_close();self.thread.join();self.temp.cleanup()
@@ -73,15 +73,16 @@ class LoginTests(unittest.TestCase):
         url=parse.urlsplit(data['authorize_url']);query=parse.parse_qs(url.query)
         self.assertEqual((url.scheme,url.netloc,url.path),('https','auth.example.invalid','/auth/v1/authorize'))
         self.assertNotIn('apikey',query);self.assertNotIn(TOKEN,data['authorize_url'])
-        state=parse.parse_qs(parse.urlsplit(query['redirect_to'][0]).query)['state'][0]
-        return cookie,state,query
+        self.assertEqual(query['redirect_to'],[self.origin+'/auth/callback'])
+        self.assertEqual(query['code_challenge_method'],['s256'])
+        return cookie,query
 
     def test_actual_pkce_exchange_and_verification_contract(self):
-        cookie,state,query=self.begin()
+        cookie,query=self.begin()
         flow=next(iter(self.server.app.login.pending.values()))
         expected=base64.urlsafe_b64encode(hashlib.sha256(flow['verifier'].encode()).digest()).rstrip(b'=').decode()
         self.assertEqual(query['code_challenge'],[expected]);self.assertEqual(query['code_challenge_method'],['s256'])
-        status,body,headers=self.call('/auth/callback?state='+state+'&code='+WORKSPACE,headers={'Cookie':cookie})
+        status,body,headers=self.call('/auth/callback?code='+WORKSPACE,headers={'Cookie':cookie})
         self.assertEqual(status,303);self.assertEqual(dict(headers)['Location'],'/manage');self.assertEqual(body,b'')
         self.assertEqual(self.exchanges[0].full_url,'https://auth.example.invalid/auth/v1/token?grant_type=pkce')
         self.assertEqual(json.loads(self.exchanges[0].data),{'auth_code':WORKSPACE,'code_verifier':flow['verifier']})
@@ -94,14 +95,75 @@ class LoginTests(unittest.TestCase):
 
     def test_csrf_browser_state_expiry_and_replay(self):
         self.assertEqual(self.call('/auth/begin','POST',{})[0],403)
-        cookie,state,_=self.begin()
-        target='/auth/callback?state='+state+'&code='+WORKSPACE
+        cookie,_=self.begin()
+        target='/auth/callback?code='+WORKSPACE
         self.assertEqual(dict(self.call(target)[2])['Location'],'/staff')
         self.assertEqual(dict(self.call(target,headers={'Cookie':cookie})[2])['Location'],'/manage')
         self.assertEqual(dict(self.call(target,headers={'Cookie':cookie})[2])['Location'],'/staff')
-        cookie,state,_=self.begin()
+        cookie,_=self.begin()
         for flow in self.server.app.login.pending.values():flow['until']=0
-        self.assertEqual(dict(self.call('/auth/callback?state='+state+'&code='+WORKSPACE,headers={'Cookie':cookie})[2])['Location'],'/staff')
+        self.assertEqual(dict(self.call('/auth/callback?code='+WORKSPACE,headers={'Cookie':cookie})[2])['Location'],'/staff')
+        self.assertFalse(self.server.app.login.pending)
+
+    def test_state_parameter_validation_and_single_use_cleanup(self):
+        # Present-but-empty state must be rejected and consume the pending PKCE flow.
+        cookie,_=self.begin()
+        status,_,headers=self.call('/auth/callback?code='+WORKSPACE+'&state=',headers={'Cookie':cookie})
+        self.assertEqual(status,303);self.assertEqual(dict(headers)['Location'],'/staff')
+        self.assertFalse(self.server.app.login.pending)
+        self.assertFalse(self.exchanges)
+        # Mismatched state must be rejected and consume the pending PKCE flow.
+        cookie,_=self.begin()
+        status,_,headers=self.call('/auth/callback?code='+WORKSPACE+'&state=wrong-state',headers={'Cookie':cookie})
+        self.assertEqual(status,303);self.assertEqual(dict(headers)['Location'],'/staff')
+        self.assertFalse(self.server.app.login.pending)
+        self.assertFalse(self.exchanges)
+        # Unexpected query keys must be rejected and consume the pending PKCE flow.
+        cookie,_=self.begin()
+        status,_,headers=self.call('/auth/callback?code='+WORKSPACE+'&extra=1',headers={'Cookie':cookie})
+        self.assertEqual(status,303);self.assertEqual(dict(headers)['Location'],'/staff')
+        self.assertFalse(self.server.app.login.pending)
+        self.assertFalse(self.exchanges)
+        # Missing code must be rejected and consume the pending PKCE flow.
+        cookie,_=self.begin()
+        flow=next(iter(self.server.app.login.pending.values()))
+        status,_,headers=self.call('/auth/callback?state='+flow['nonce'],headers={'Cookie':cookie})
+        self.assertEqual(status,303);self.assertEqual(dict(headers)['Location'],'/staff')
+        self.assertFalse(self.server.app.login.pending)
+        self.assertFalse(self.exchanges)
+        # Matching optional state must succeed and consume the pending PKCE flow.
+        cookie,_=self.begin()
+        flow=next(iter(self.server.app.login.pending.values()))
+        status,_,headers=self.call('/auth/callback?code='+WORKSPACE+'&state='+flow['nonce'],headers={'Cookie':cookie})
+        self.assertEqual(status,303);self.assertEqual(dict(headers)['Location'],'/manage')
+        self.assertFalse(self.server.app.login.pending)
+        self.assertEqual(len(self.exchanges),1)
+
+    def test_verifier_hardening_confirmed_email_client_id_and_anonymous(self):
+        # Unconfirmed email (missing or null email_confirmed_at) must be refused with 401/403.
+        for payload in [{'id':MANAGER,'is_anonymous':False},{'id':MANAGER,'is_anonymous':False,'email_confirmed_at':None}]:
+            self.server.app.verifier.opener.open=lambda req,p=payload,**kwargs:Reply(p)
+            status,_,_=self.call('/manage',headers={'Authorization':'Bearer '+TOKEN})
+            self.assertIn(status,(401,403))
+        # Anonymous user must be refused with 401/403, never 503.
+        self.server.app.verifier.opener.open=lambda req,**kwargs:Reply({'id':MANAGER,'is_anonymous':True,'email_confirmed_at':'2026-01-01T00:00:00Z'})
+        status,_,_=self.call('/manage',headers={'Authorization':'Bearer '+TOKEN})
+        self.assertIn(status,(401,403))
+        # Unexpected OAuth client_id must be refused with 401/403.
+        self.server.app.verifier.opener.open=lambda req,**kwargs:Reply({'id':MANAGER,'is_anonymous':False,'email_confirmed_at':'2026-01-01T00:00:00Z','client_id':'wrong-oauth-client'})
+        status,_,_=self.call('/manage',headers={'Authorization':'Bearer '+TOKEN})
+        self.assertIn(status,(401,403))
+        # Configured expected OAuth client_id must accept exact match and reject mismatch or absence.
+        self.server.app.config.oauth_client_id='expected-oauth-client'
+        self.server.app.verifier.opener.open=lambda req,**kwargs:Reply({'id':MANAGER,'is_anonymous':False,'email_confirmed_at':'2026-01-01T00:00:00Z','client_id':'wrong-oauth-client'})
+        status,_,_=self.call('/manage',headers={'Authorization':'Bearer '+TOKEN})
+        self.assertIn(status,(401,403))
+        self.server.app.verifier.opener.open=lambda req,**kwargs:Reply({'id':MANAGER,'is_anonymous':False,'email_confirmed_at':'2026-01-01T00:00:00Z'})
+        status,_,_=self.call('/manage',headers={'Authorization':'Bearer '+TOKEN})
+        self.assertIn(status,(401,403))
+        self.server.app.verifier.opener.open=lambda req,**kwargs:Reply({'id':MANAGER,'is_anonymous':False,'email_confirmed_at':'2026-01-01T00:00:00Z','client_id':'expected-oauth-client'})
+        status,_,_=self.call('/manage',headers={'Authorization':'Bearer '+TOKEN})
+        self.assertEqual(status,200)
 
     def test_callback_cleanup_for_malformed_oversize_and_provider_error(self):
         for path in ['/auth/callback?code','/auth/callback?code=a&code=b&state=c','/auth/callback?error=denied','/auth/callback?code='+('x'*3000)]:
